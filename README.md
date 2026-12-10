@@ -1,56 +1,97 @@
-# Welcome to your Expo app 👋
+# Zimflix Mobile
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Android-first (iOS-ready) Expo / React Native app for Zimflix — the pre-launch
+Zimbabwe-first streaming, study, music, voices, recorded-sport and marketplace
+experience.
 
-## Get started
+> **Pre-launch honesty rule:** this build never invents titles, creators,
+> viewers, ratings, prices, orders or launch dates. Catalogue surfaces show
+> premium empty states until real, published, rights-cleared content exists.
+> Streaming, monetisation, marketplace checkout, virtual gifts, creator payouts
+> and data zero-rating are **not live**.
 
-1. Install dependencies
+## Stack
 
-   ```bash
-   npm install
-   ```
+- Expo SDK 58 · React Native 0.88 · React 19 · TypeScript (strict)
+- Expo Router (file-based, typed routes) · Reanimated 4 · Gesture Handler
+- TanStack Query · Zustand (AsyncStorage-persisted) · Supabase JS (PKCE auth,
+  chunked SecureStore sessions)
+- expo-video (custom controls) · expo-audio (background) · expo-image ·
+  expo-file-system (legacy download API) · expo-notifications · NetInfo
 
-2. Start the app
-
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
+## Run it
 
 ```bash
-npm run reset-project
+npm install
+cp .env.example .env   # optional — empty values = local preview mode
+npx expo start         # then press a for Android / w for web preview
+npx tsc --noEmit       # typecheck
+npm run test           # vitest unit tests
+npx expo export --platform android  # JS bundle smoke test (no JDK needed)
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+Android builds use EAS (see `eas.json`): `preview` produces an internal APK,
+`production` an app-bundle. A local JDK/Android SDK is **not** required for
+EAS cloud builds, but running on a device still needs Expo Go or a dev build.
 
-### Other setup steps
+## Environment
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+| Variable | Purpose |
+| --- | --- |
+| `EXPO_PUBLIC_SUPABASE_URL` | Supabase project URL |
+| `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Publishable (anon) key **only** |
+| `EXPO_PUBLIC_APP_ENV` | `development` / `preview` / `production` (set by EAS) |
 
-## Learn more
+Never put a service-role key, Resend key or webhook secret in an
+`EXPO_PUBLIC_*` variable. With no values set, the app runs in an honest
+**local preview mode**: guest browsing, on-device library, and clear notices
+instead of fake data.
 
-To learn more about developing your project with Expo, look at the following resources:
+## Project layout
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+```text
+src/
+  app/            Expo Router routes (tabs, onboarding, auth, app, player, audio)
+  components/     brand, media players, navigation dock, UI system
+  data/           study curriculum catalogue, destinations/categories (no fake content)
+  features/       onboarding + auth shells
+  hooks/          haptics/motion, network status, backend health
+  lib/            i18n (en/sn/nd), formatting, Supabase, secure storage, notifications
+  providers/      query client, theme, auth
+  services/       catalogue fetchers/mappers, downloads
+  store/          persisted Zustand app store
+  theme/          Zimflix v1.3 tokens (forest/emerald/lime + flag accents + gold)
+  types/          app + content models
+assets/brand/     approved v1.3 playmark + wordmarks (never redrawn)
+assets/images/    generated launcher/adaptive/splash/notification icons
+docs/             handoff notes + proposed Supabase schema (NOT yet applied)
+scripts/          brand-asset generator (sharp)
+```
 
-## Join the community
+## Brand assets
 
-Join our community of developers creating universal apps.
+`assets/brand/playmark.png` is the exact approved gold Zimbabwe Bird artwork.
+Launcher, adaptive, splash, favicon and notification icons are generated from
+it by `scripts/generate-brand-assets.mjs` — resampled, never redrawn. Re-run
+after replacing the source art:
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+```bash
+node scripts/generate-brand-assets.mjs
+```
+
+## Backend status
+
+The configured Supabase host (`vqsulwwcrirxbymdhdul.supabase.co`) did not
+resolve during development, so auth/catalogue calls degrade gracefully and
+Settings → About reports the real connection state. The proposed catalogue
+schema (publish-gated RLS, no engagement counters) lives in
+`docs/supabase-catalogue-schema.sql` and must be reviewed with the launch-site
+team before applying — it does not touch the existing waitlist table.
+
+## Verification performed
+
+- `npx tsc --noEmit` — passes.
+- Vitest unit tests (`npm run test`) — formatting, curriculum data, i18n fallback.
+- `npx expo export --platform android` — JS bundling smoke test.
+- Not verified locally: on-device install/playback (no JDK/Android SDK/adb in
+  the dev environment). Use an EAS preview build + a physical Android device.
