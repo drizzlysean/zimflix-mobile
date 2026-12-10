@@ -28,11 +28,15 @@ A complete Expo SDK 58 / RN 0.88 / TypeScript app in `apps/mobile`:
    `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (publishable key only) and apply
    `docs/supabase-catalogue-schema.sql` after joint review with the launch-site
    team. The existing `waitlist` table/RLS must be preserved.
-2. **No local Android toolchain.** The dev machine has no JDK, Android SDK,
-   adb or emulator, so no local APK/device install was possible. Use EAS
-   (`eas.json`: `preview` APK / `production` AAB) and test on a physical
-   Android device. This also means on-device playback is unverified — the
-   player code follows the SDK 58 expo-video/expo-audio APIs exactly.
+2. **Local Android toolchain exists — use it.** Correction to earlier notes:
+   this machine has a full Android SDK (`%LOCALAPPDATA%\Android\Sdk`: adb,
+   platforms 34–37, build-tools 35/36) and Android Studio's bundled JDK
+   (`C:\Program Files\Android\Android Studio\jbr`, OpenJDK 25) — they were
+   simply not on PATH / had no env vars set. USB device testing works:
+   `scripts/device-qa.ps1` builds, installs and launches on the connected
+   phone (Galaxy A15 verified). Gradle 9.4.1 (template) runs on the JBR 25.
+   On-device playback QA is therefore possible via local debug builds;
+   EAS (`eas.json`: `preview` APK / `production` AAB) remains the release path.
 3. **No Expo account credentials** were available in this environment, so no
    EAS cloud build was submitted. Run `eas login` + `eas build -p android
    --profile preview` from a logged-in machine.
@@ -47,9 +51,10 @@ A complete Expo SDK 58 / RN 0.88 / TypeScript app in `apps/mobile`:
 
 ## Suggested next sequence
 
-1. Restore Supabase; set env vars for EAS profiles (never commit secrets).
+1. Restore Supabase; set env vars (never commit secrets). See `docs/ROADMAP.md`
+   for the fastest ordered path and `docs/LAUNCH_RUNBOOK.md` for commands.
 2. Apply reviewed schema; publish first real titles via the web admin.
-3. `eas build -p android --profile preview`; test on a real device
-   (install, onboarding, auth, playback, downloads, rotation).
+3. Device QA via `scripts/device-qa.ps1` (local USB build, Galaxy A15);
+   then `eas build -p android --profile preview` for wider testers.
 4. Add a CI job: `tsc --noEmit`, `vitest run`, `expo export` smoke build.
 5. Legal review before treating draft terms/privacy as final.
