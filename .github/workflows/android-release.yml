@@ -1,0 +1,195 @@
+name: Android Release (EAS APK)
+
+# Builds the preview APK with the linked EAS project (@mrseannyakutira/zimflix),
+# then publishes a GitHub Release with:
+#   - zimflix-android.apk  (predictable filename)
+#   - metadata.json        (version, versionCode, SHA-256, commit, dates, URLs)
+#
+# SAFETY: this workflow only runs in THIS repository. It never runs the
+# website build, never commits signing credentials, and creates a release
+# only for the tagged android-v<version> build it just produced.
+# Requires the EXPO_TOKEN repository secret (Expo access token).
+# versionCode monotonicity: EAS remote app version source (eas.json
+# cli.appVersionSource=remote) increments build numbers server-side;
+# the workflow reads the assigned build number back from build:view.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app.json'
+      - 'eas.json'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'src/**'
+      - 'assets/**'
+      - '.github/workflows/android-release.yml'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: 'Semantic version name (leave empty to keep app.json version)'
+        required: false
+        type: string
+      min_supported_version:
+        description: 'Minimum supported app version consumers should run'
+        required: false
+        type: string
+        default: '0.1.0'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Setup EAS
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Resolve version metadata
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_VERSION: ${{ inputs.version_name }}
+          MIN_SUPPORTED: ${{ inputs.min_supported_version || '0.1.0' }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="${REQUESTED_VERSION:-}"
+          if [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME=$(node -pe "require('./app.json').expo.version")
+          fi
+          PREV_CODE=0
+          if gh release download --pattern metadata.json --dir /tmp/prev-meta >/dev/null 2>&1; then
+            PREV_CODE=$(node -pe "try{require('/tmp/prev-meta/metadata.json').versionCode||0}catch(e){0}")
+          fi
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "previous_version_code=$PREV_CODE" >> "$GITHUB_OUTPUT"
+          echo "min_supported_version=$MIN_SUPPORTED" >> "$GITHUB_OUTPUT"
+          echo "Version name: $VERSION_NAME (previous versionCode: $PREV_CODE)"
+
+      - name: Apply requested version name
+        if: ${{ inputs.version_name != '' }}
+        run: |
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('app.json','utf8'));p.expo.version=process.env.REQUESTED_VERSION;fs.writeFileSync('app.json',JSON.stringify(p,null,2)+'\n')"
+        env:
+          REQUESTED_VERSION: ${{ inputs.version_name }}
+
+      - name: Submit EAS preview build
+        id: submit
+        run: |
+          set -euo pipefail
+          npx eas-cli build --platform android --profile preview --non-interactive --json > /tmp/submit.json
+          BUILD_ID=$(node -pe "const j=JSON.parse(require('fs').readFileSync('/tmp/submit.json','utf8')); (Array.isArray(j)?j[0]:j).id")
+          test -n "$BUILD_ID"
+          echo "build_id=$BUILD_ID" >> "$GITHUB_OUTPUT"
+          echo "Build ID: $BUILD_ID"
+
+      - name: Wait for build and resolve artifact
+        id: artifact
+        run: |
+          set -euo pipefail
+          BUILD_ID="${{ steps.submit.outputs.build_id }}"
+          for i in $(seq 1 60); do
+            npx eas-cli build:view "$BUILD_ID" --json > /tmp/view.json 2>/dev/null || true
+            STATUS=$(node -pe "try{JSON.parse(require('fs').readFileSync('/tmp/view.json','utf8')).status}catch(e){''}")
+            echo "poll $i: status=$STATUS"
+            if [ "$STATUS" = "FINISHED" ]; then break; fi
+            if [ "$STATUS" = "ERRORED" ] || [ "$STATUS" = "CANCELED" ]; then
+              echo "::error::EAS build ended with status $STATUS"
+              PRIVATE_LOG=$(node -pe "try{JSON.parse(require('fs').readFileSync('/tmp/view.json','utf8')).logFileUrls?.private||''}catch(e){''}")
+              echo "Logs: $PRIVATE_LOG"
+              exit 1
+            fi
+            sleep 30
+          done
+          node -e "const fs=require('fs');const b=JSON.parse(fs.readFileSync('/tmp/view.json','utf8'));fs.copyFileSync('/tmp/view.json','build-view.json');console.log('versionCode='+(b.appBuildVersion??''));console.log('artifactUrl='+(b.artifacts?.buildUrl??''))"
+          ARTIFACT_URL=$(node -pe "JSON.parse(require('fs').readFileSync('/tmp/view.json','utf8')).artifacts.buildUrl")
+          APP_BUILD_VERSION=$(node -pe "JSON.parse(require('fs').readFileSync('/tmp/view.json','utf8')).appBuildVersion || '0'")
+          test -n "$ARTIFACT_URL"
+          echo "artifact_url=$ARTIFACT_URL" >> "$GITHUB_OUTPUT"
+          echo "version_code=$APP_BUILD_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Enforce monotonic versionCode
+        run: |
+          set -euo pipefail
+          NEW_CODE="${{ steps.artifact.outputs.version_code }}"
+          PREV_CODE="${{ steps.version.outputs.previous_version_code }}"
+          if [ -n "$NEW_CODE" ] && [ "$PREV_CODE" != "0" ] && [ "$NEW_CODE" -le "$PREV_CODE" ]; then
+            echo "::error::versionCode $NEW_CODE is not greater than previous release $PREV_CODE (EAS remote versioning should prevent this)"
+            exit 1
+          fi
+          echo "versionCode OK: $NEW_CODE > $PREV_CODE"
+
+      - name: Download and rename APK
+        run: |
+          set -euo pipefail
+          curl -L --fail --retry 6 --retry-all-errors -o zimflix-android.apk "${{ steps.artifact.outputs.artifact_url }}"
+          test -s zimflix-android.apk
+
+      - name: Compute checksum and release metadata
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME="${{ steps.version.outputs.version_name }}"
+          VERSION_CODE="${{ steps.artifact.outputs.version_code }}"
+          TAG="android-v${VERSION_NAME}-${VERSION_CODE}"
+          REPO_URL="https://github.com/${GITHUB_REPOSITORY}"
+          APK_URL="${REPO_URL}/releases/download/${TAG}/zimflix-android.apk"
+          NOTES_URL="${REPO_URL}/releases/tag/${TAG}"
+          SHA256=$(sha256sum zimflix-android.apk | awk '{print $1}')
+          BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          node -e "const fs=require('fs');const m={version:process.env.VERSION_NAME,versionCode:Number(process.env.VERSION_CODE),buildDate:process.env.BUILD_DATE,commitSha:process.env.COMMIT_SHA,easBuildId:process.env.BUILD_ID,apkDownloadUrl:process.env.APK_URL,releaseNotesUrl:process.env.NOTES_URL,sha256:process.env.SHA256,minSupportedVersion:process.env.MIN_SUPPORTED};fs.writeFileSync('metadata.json',JSON.stringify(m,null,2)+'\n')"
+          {
+            echo "## Zimflix Android ${VERSION_NAME} (${VERSION_CODE})"
+            echo ""
+            echo "- APK: \`zimflix-android.apk\`"
+            echo "- SHA-256: \`${SHA256}\`"
+            echo "- Commit: ${GITHUB_SHA}"
+            echo "- EAS build: ${{ steps.submit.outputs.build_id }}"
+            echo "- Built: ${BUILD_DATE}"
+          } > release-notes.md
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.artifact.outputs.version_code }}
+          COMMIT_SHA: ${{ github.sha }}
+          BUILD_ID: ${{ steps.submit.outputs.build_id }}
+          MIN_SUPPORTED: ${{ steps.version.outputs.min_supported_version }}
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading assets instead."
+            gh release upload "$TAG" zimflix-android.apk metadata.json --clobber
+          else
+            gh release create "$TAG" zimflix-android.apk metadata.json \
+              --title "Zimflix Android ${{ steps.version.outputs.version_name }} (${{ steps.artifact.outputs.version_code }})" \
+              --notes-file release-notes.md \
+              --target "${GITHUB_SHA}"
+          fi

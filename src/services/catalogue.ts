@@ -1,3 +1,4 @@
+import { getSubject, getSubjectsFor } from '@/data/study';
 import { requireSupabase } from '@/lib/supabase';
 import type {
   AppNotification,
@@ -70,18 +71,60 @@ function list(row: Row | null | undefined, ...keys: string[]) {
 }
 
 function mapCreator(row: Row | null | undefined): CreatorSummary | undefined {
-  const creator = asRow(row?.creator) ?? asRow(row?.creators) ?? asRow(row?.creator_profile);
+  const creator =
+    asRow(row?.creator) ??
+    asRow(row?.creators) ??
+    asRow(row?.creator_profile) ??
+    asRow(row?.creator_profiles) ??
+    asRow(row?.profiles);
   if (!creator) return undefined;
   const id = str(creator, 'id');
-  const name = str(creator, 'name', 'display_name', 'title');
+  const name = str(creator, 'name', 'display_name', 'full_name', 'title');
   if (!id || !name) return undefined;
   return {
     id,
     name,
-    handle: str(creator, 'handle', 'username'),
-    avatarUrl: str(creator, 'avatar_url', 'avatarUrl', 'image_url'),
+    handle: str(creator, 'handle', 'username', 'slug'),
+    avatarUrl: str(creator, 'avatar_url', 'avatarUrl', 'image_url', 'logo_url'),
     verified: bool(creator, 'is_verified', 'verified'),
   };
+}
+
+/** Shared platform schema: playable media lives in content_assets (status ready). */
+function contentAssets(row: Row): Row[] {
+  const raw = row.content_assets ?? row.assets;
+  if (!Array.isArray(raw)) return [];
+  return raw.map(asRow).filter((entry): entry is Row => Boolean(entry));
+}
+
+function pickStreamUrl(row: Row): string | undefined {
+  const direct = str(row, 'stream_url', 'streamUrl', 'video_url', 'hls_url', 'asset_url');
+  if (direct) return direct;
+  const ready = contentAssets(row).filter((asset) => {
+    const status = str(asset, 'status');
+    return !status || status === 'ready';
+  });
+  const hls = ready.find((asset) => str(asset, 'kind') === 'hls');
+  const video = ready.find((asset) => str(asset, 'kind') === 'video');
+  return str(hls, 'hls_url', 'url') ?? str(video, 'url', 'hls_url');
+}
+
+function pickSubtitles(row: Row): SubtitleTrack[] {
+  const captions = contentAssets(row).filter((asset) => str(asset, 'kind') === 'caption');
+  return captions.flatMap((asset, index) => {
+    const language = str(asset, 'language', 'lang') ?? `track-${index}`;
+    const url = str(asset, 'url', 'hls_url');
+    return url
+      ? [
+          {
+            id: str(asset, 'id') ?? `${language}-${index}`,
+            language,
+            label: str(asset, 'label', 'name') ?? language.toUpperCase(),
+            url,
+          },
+        ]
+      : [];
+  });
 }
 
 function mapSubtitles(row: Row | null | undefined): SubtitleTrack[] {
@@ -103,9 +146,9 @@ function mapSubtitles(row: Row | null | undefined): SubtitleTrack[] {
   });
 }
 
-function mapEpisode(row: Row): Episode | null {
+function mapEpisode(row: Row, subtitles: SubtitleTrack[] = []): Episode | null {
   const id = str(row, 'id');
-  const titleId = str(row, 'title_id', 'titleId');
+  const titleId = str(row, 'content_id', 'title_id', 'titleId');
   const name = str(row, 'name', 'title');
   if (!id || !titleId || !name) return null;
   return {
@@ -117,21 +160,31 @@ function mapEpisode(row: Row): Episode | null {
     synopsis: str(row, 'synopsis', 'description'),
     durationSeconds: num(row, 'duration_seconds', 'durationSeconds', 'duration') ?? 0,
     thumbnailUrl: str(row, 'thumbnail_url', 'thumbnailUrl', 'image_url'),
-    streamUrl: str(row, 'stream_url', 'streamUrl', 'video_url', 'hls_url'),
-    subtitleTracks: mapSubtitles(row),
+    streamUrl: str(row, 'asset_url', 'stream_url', 'streamUrl', 'video_url', 'hls_url'),
+    subtitleTracks: subtitles.length ? subtitles : mapSubtitles(row),
   };
 }
 
-function mapTitle(row: Row): Title | null {
+export function mapTitle(row: Row): Title | null {
   const id = str(row, 'id');
   const title = str(row, 'title', 'name');
   if (!id || !title) return null;
+  // Shared platform_core `content.kind` values mapped onto mobile ContentKind.
+  const kindMap: Record<string, ContentKind> = {
+    film: 'movie',
+    movie: 'movie',
+    comedy: 'movie',
+    series: 'series',
+    documentary: 'documentary',
+    music_video: 'music_video',
+    sports: 'sport',
+    sport: 'sport',
+    short: 'short',
+    other: 'movie',
+  };
   const kindValue = str(row, 'kind', 'content_type', 'type') ?? 'movie';
-  const kind = (
-    ['movie', 'series', 'documentary', 'music_video', 'sport', 'short', 'lesson'].includes(kindValue)
-      ? kindValue
-      : 'movie'
-  ) as ContentKind;
+  const kind = kindMap[kindValue] ?? 'movie';
+  const status = str(row, 'status');
 
   const episodeRows = Array.isArray(row.episodes) ? row.episodes : [];
 
@@ -144,18 +197,18 @@ function mapTitle(row: Row): Title | null {
     posterUrl: str(row, 'poster_url', 'posterUrl', 'image_url'),
     backdropUrl: str(row, 'backdrop_url', 'backdropUrl', 'cover_url'),
     trailerUrl: str(row, 'trailer_url', 'trailerUrl'),
-    streamUrl: str(row, 'stream_url', 'streamUrl', 'video_url', 'hls_url'),
+    streamUrl: pickStreamUrl(row),
     releaseYear: num(row, 'release_year', 'releaseYear', 'year'),
     durationSeconds: num(row, 'duration_seconds', 'durationSeconds', 'duration'),
     genres: list(row, 'genres', 'genre').map(String),
-    ageRating: str(row, 'age_rating', 'ageRating', 'rating'),
-    isPublished: bool(row, 'is_published', 'isPublished') ?? true,
+    ageRating: str(row, 'maturity_rating', 'age_rating', 'ageRating', 'rating'),
+    isPublished: status ? status === 'published' : (bool(row, 'is_published', 'isPublished') ?? true),
     publishedAt: str(row, 'published_at', 'publishedAt', 'created_at'),
     creator: mapCreator(row),
     episodes: episodeRows
       .map(asRow)
       .filter((entry): entry is Row => Boolean(entry))
-      .map(mapEpisode)
+      .map((episode) => mapEpisode(episode, pickSubtitles(row)))
       .filter((entry): entry is Episode => Boolean(entry))
       .sort((a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber),
   };
@@ -167,9 +220,9 @@ function mapShort(row: Row): Short | null {
   return {
     id,
     creator: mapCreator(row),
-    caption: str(row, 'caption', 'description'),
-    videoUrl: str(row, 'video_url', 'stream_url', 'hls_url'),
-    thumbnailUrl: str(row, 'thumbnail_url', 'poster_url'),
+    caption: str(row, 'caption', 'synopsis', 'description'),
+    videoUrl: pickStreamUrl(row),
+    thumbnailUrl: str(row, 'thumbnail_url', 'poster_url', 'cover_url'),
     likeCount: num(row, 'like_count', 'likes') ?? 0,
     commentCount: num(row, 'comment_count', 'comments') ?? 0,
     publishedAt: str(row, 'published_at', 'created_at'),
@@ -203,12 +256,14 @@ function mapTrack(row: Row): MusicTrack | null {
     artist: mapArtist(row),
     albumId: str(row, 'album_id'),
     albumTitle: str(row, 'album_title'),
-    artworkUrl: str(row, 'artwork_url', 'cover_url', 'image_url'),
+    artworkUrl: str(row, 'cover_url', 'artwork_url', 'coverUrl', 'image_url'),
     audioUrl: str(row, 'audio_url', 'stream_url', 'hls_url'),
     videoUrl: str(row, 'video_url'),
     durationSeconds: num(row, 'duration_seconds', 'duration'),
     genres: list(row, 'genres', 'genre').map(String),
-    isPublished: bool(row, 'is_published') ?? true,
+    isPublished: str(row, 'rights_status')
+      ? str(row, 'rights_status') === 'cleared'
+      : (bool(row, 'is_published') ?? true),
     publishedAt: str(row, 'published_at', 'created_at'),
   };
 }
@@ -217,21 +272,23 @@ function mapPodcast(row: Row): PodcastEpisode | null {
   const id = str(row, 'id');
   const title = str(row, 'title', 'name');
   if (!id || !title) return null;
-  const channel = asRow(row.channel) ?? asRow(row.podcast_channels);
+  const channel = asRow(row.podcast) ?? asRow(row.channel) ?? asRow(row.podcasts);
   const hostsRaw = row.hosts ?? row.host_names ?? row.host;
   let hosts: string[] = [];
   if (Array.isArray(hostsRaw)) hosts = hostsRaw.map(String);
   else if (typeof hostsRaw === 'string' && hostsRaw.trim()) hosts = [hostsRaw];
+  const hostName = str(channel, 'host_name');
+  if (!hosts.length && hostName) hosts = [hostName];
 
   return {
     id,
     title,
     description: str(row, 'description', 'synopsis'),
-    channelId: str(row, 'channel_id') ?? str(channel, 'id'),
-    channelName: str(row, 'channel_name') ?? str(channel, 'name', 'title'),
+    channelId: str(row, 'podcast_id', 'channel_id') ?? str(channel, 'id'),
+    channelName: str(row, 'channel_name') ?? str(channel, 'title', 'name'),
     channelArtworkUrl:
       str(row, 'channel_artwork_url', 'artwork_url', 'image_url') ??
-      str(channel, 'artwork_url', 'image_url'),
+      str(channel, 'cover_url', 'artwork_url', 'image_url'),
     hosts,
     audioUrl: str(row, 'audio_url', 'stream_url', 'hls_url'),
     videoUrl: str(row, 'video_url'),
@@ -249,18 +306,24 @@ function mapSports(row: Row): SportsVideo | null {
     id,
     title,
     description: str(row, 'description', 'synopsis'),
-    category: str(row, 'category', 'kind'),
-    thumbnailUrl: str(row, 'thumbnail_url', 'poster_url', 'image_url'),
+    category: str(row, 'event_kind', 'category', 'kind', 'discipline'),
+    thumbnailUrl: str(row, 'cover_url', 'thumbnail_url', 'poster_url', 'image_url'),
     streamUrl: str(row, 'stream_url', 'video_url', 'hls_url'),
     durationSeconds: num(row, 'duration_seconds', 'duration'),
     publishedAt: str(row, 'published_at', 'created_at'),
-    rightsNote: str(row, 'rights_note', 'rightsNote'),
-    isPublished: bool(row, 'is_published') ?? true,
+    rightsNote:
+      str(row, 'rights_status') === 'cleared'
+        ? 'Rights cleared for recorded playback.'
+        : str(row, 'rights_note', 'rightsNote'),
+    isPublished: str(row, 'status')
+      ? str(row, 'status') === 'published'
+      : (bool(row, 'is_published') ?? true),
   };
 }
 
 function mapSeller(row: Row | null | undefined): Seller | undefined {
-  const seller = asRow(row?.seller) ?? asRow(row?.market_sellers);
+  const seller =
+    asRow(row?.seller) ?? asRow(row?.marketplace_sellers) ?? asRow(row?.market_sellers);
   if (!seller) return undefined;
   const id = str(seller, 'id');
   const name = str(seller, 'name', 'display_name');
@@ -268,31 +331,34 @@ function mapSeller(row: Row | null | undefined): Seller | undefined {
   return {
     id,
     name,
-    handle: str(seller, 'handle'),
-    avatarUrl: str(seller, 'avatar_url', 'image_url'),
+    handle: str(seller, 'handle', 'slug'),
+    avatarUrl: str(seller, 'logo_url', 'avatar_url', 'image_url'),
     bio: str(seller, 'bio'),
     verified: bool(seller, 'is_verified', 'verified') ?? false,
   };
 }
 
-function mapProduct(row: Row): Product | null {
+export function mapProduct(row: Row): Product | null {
   const id = str(row, 'id');
   const title = str(row, 'title', 'name');
   if (!id || !title) return null;
   const priceValue = num(row, 'price_cents', 'priceCents');
   const priceCents = priceValue ?? Math.round((num(row, 'price') ?? 0) * 100);
+  const status = str(row, 'status');
+  const imageUrl = str(row, 'image_url', 'imageUrl', 'thumbnail_url');
+  const gallery = list(row, 'images', 'gallery').map(String);
   return {
     id,
     title,
     description: str(row, 'description', 'details'),
     priceCents,
     currency: str(row, 'currency') ?? 'USD',
-    imageUrl: str(row, 'image_url', 'imageUrl', 'thumbnail_url'),
-    images: list(row, 'images', 'gallery').map(String),
+    imageUrl,
+    images: gallery.length ? gallery : imageUrl ? [imageUrl] : [],
     category: str(row, 'category'),
     seller: mapSeller(row),
-    stockQuantity: num(row, 'stock_quantity', 'stock'),
-    isPublished: bool(row, 'is_published') ?? true,
+    stockQuantity: num(row, 'stock_count', 'stock_quantity', 'stock'),
+    isPublished: status ? status === 'active' : (bool(row, 'is_published') ?? true),
     publishedAt: str(row, 'published_at', 'created_at'),
   };
 }
@@ -312,11 +378,11 @@ function mapNotification(row: Row): AppNotification | null {
   };
 }
 
-function mapStudyResource(row: Row): StudyResource | null {
-  const id = str(row, 'id');
+function mapStudyResource(row: Row, lessonIdFallback?: string): StudyResource | null {
+  const id = str(row, 'id') ?? `${str(row, 'title') ?? 'resource'}-${str(row, 'url') ?? 'x'}`;
   const title = str(row, 'title', 'name');
-  const lessonId = str(row, 'lesson_id');
-  if (!id || !title || !lessonId) return null;
+  const lessonId = str(row, 'lesson_id', 'lessonId') ?? lessonIdFallback;
+  if (!title || !lessonId) return null;
   const kindValue = str(row, 'kind', 'type') ?? 'notes';
   const kind = (['pdf', 'link', 'notes', 'exercise'].includes(kindValue) ? kindValue : 'notes') as
     | 'pdf'
@@ -332,22 +398,30 @@ function mapStudyResource(row: Row): StudyResource | null {
   };
 }
 
-function mapStudyLesson(row: Row): StudyLesson | null {
+export function mapStudyLesson(row: Row): StudyLesson | null {
   const id = str(row, 'id');
   const title = str(row, 'title', 'name');
-  const subjectId = str(row, 'subject_id');
+  // Platform lessons carry curriculum/qualification/level/subject/topic as text;
+  // fetchers attach the mobile subject slug as `_subjectId` before mapping.
+  const subjectId = str(row, '_subjectId', 'subject_id', 'subjectId');
   if (!id || !title || !subjectId) return null;
   const resources = Array.isArray(row.resources)
     ? row.resources
         .map(asRow)
         .filter((entry): entry is Row => Boolean(entry))
-        .map(mapStudyResource)
+        .map((resource) => mapStudyResource(resource, id))
         .filter((entry): entry is StudyResource => Boolean(entry))
     : [];
+  const topic = str(row, 'topic', 'topic_id');
   return {
     id,
     subjectId,
-    topicId: str(row, 'topic_id'),
+    topicId: topic
+      ? topic
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+      : undefined,
     title,
     description: str(row, 'description', 'summary'),
     videoUrl: str(row, 'video_url', 'stream_url', 'hls_url'),
@@ -357,6 +431,17 @@ function mapStudyLesson(row: Row): StudyLesson | null {
   };
 }
 
+const MOBILE_TO_PLATFORM_KIND: Record<string, string> = {
+  movie: 'film',
+  film: 'film',
+  series: 'series',
+  documentary: 'documentary',
+  music_video: 'music_video',
+  sport: 'sports',
+  sports: 'sports',
+  short: 'short',
+};
+
 export async function fetchTitles(options: {
   kind?: string;
   genre?: string;
@@ -365,14 +450,15 @@ export async function fetchTitles(options: {
 }) {
   const supabase = requireSupabase();
   let query = supabase
-    .from('titles')
-    .select('*')
-    .eq('is_published', true)
+    .from('content')
+    .select('*, content_assets(*)')
+    .eq('status', 'published')
     .order('published_at', { ascending: false, nullsFirst: false })
     .limit(options.limit ?? 24);
 
-  if (options.kind && options.kind !== 'all') {
-    query = query.eq('kind', options.kind);
+  const platformKind = options.kind ? MOBILE_TO_PLATFORM_KIND[options.kind] : undefined;
+  if (platformKind) {
+    query = query.eq('kind', platformKind);
   }
   if (options.genre && options.genre !== 'all') {
     query = query.contains('genres', [options.genre]);
@@ -392,7 +478,11 @@ export async function fetchTitles(options: {
 
 export async function fetchTitle(id: string) {
   const supabase = requireSupabase();
-  const { data, error } = await supabase.from('titles').select('*').eq('id', id).maybeSingle();
+  const { data, error } = await supabase
+    .from('content')
+    .select('*, content_assets(*)')
+    .eq('id', id)
+    .maybeSingle();
   if (error) throw error;
   const row = asRow(data);
   if (!row) return null;
@@ -400,16 +490,16 @@ export async function fetchTitle(id: string) {
   let episodes: Episode[] = [];
   try {
     const { data: episodeData, error: episodeError } = await supabase
-      .from('episodes')
+      .from('content_episodes')
       .select('*')
-      .eq('title_id', id)
+      .eq('content_id', id)
       .order('season_number', { ascending: true })
       .order('episode_number', { ascending: true });
     if (!episodeError) {
       episodes = (episodeData ?? [])
         .map(asRow)
         .filter((entry): entry is Row => Boolean(entry))
-        .map(mapEpisode)
+        .map((episode) => mapEpisode(episode, pickSubtitles(row)))
         .filter((entry): entry is Episode => Boolean(entry));
     }
   } catch {
@@ -423,9 +513,10 @@ export async function fetchTitle(id: string) {
 export async function fetchShorts(limit = 20) {
   const supabase = requireSupabase();
   const { data, error } = await supabase
-    .from('shorts')
-    .select('*, creator:creators(*)')
-    .eq('is_published', true)
+    .from('content')
+    .select('*, content_assets(*), creator:profiles(id, username, full_name, avatar_url)')
+    .eq('kind', 'short')
+    .eq('status', 'published')
     .order('published_at', { ascending: false, nullsFirst: false })
     .limit(limit);
   if (error) throw error;
@@ -439,9 +530,8 @@ export async function fetchShorts(limit = 20) {
 export async function fetchCreators(limit = 8) {
   const supabase = requireSupabase();
   const { data, error } = await supabase
-    .from('creators')
+    .from('creator_profiles')
     .select('*')
-    .eq('is_published', true)
     .limit(limit);
   if (error) throw error;
   return (data ?? [])
@@ -454,9 +544,9 @@ export async function fetchCreators(limit = 8) {
 export async function fetchMusicTracks(limit = 24) {
   const supabase = requireSupabase();
   const { data, error } = await supabase
-    .from('music_tracks')
-    .select('*, artist:music_artists(*)')
-    .eq('is_published', true)
+    .from('tracks')
+    .select('*, artist:artists(*)')
+    .eq('rights_status', 'cleared')
     .order('published_at', { ascending: false, nullsFirst: false })
     .limit(limit);
   if (error) throw error;
@@ -471,8 +561,8 @@ export async function fetchPodcastEpisodes(limit = 24) {
   const supabase = requireSupabase();
   const { data, error } = await supabase
     .from('podcast_episodes')
-    .select('*, channel:podcast_channels(*)')
-    .eq('is_published', true)
+    .select('*, podcast:podcasts!inner(*)')
+    .eq('podcasts.is_published', true)
     .order('published_at', { ascending: false, nullsFirst: false })
     .limit(limit);
   if (error) throw error;
@@ -486,9 +576,10 @@ export async function fetchPodcastEpisodes(limit = 24) {
 export async function fetchSportsVideos(limit = 24) {
   const supabase = requireSupabase();
   const { data, error } = await supabase
-    .from('sports_videos')
+    .from('sports_events')
     .select('*')
-    .eq('is_published', true)
+    .eq('status', 'published')
+    .eq('rights_status', 'cleared')
     .order('published_at', { ascending: false, nullsFirst: false })
     .limit(limit);
   if (error) throw error;
@@ -502,9 +593,9 @@ export async function fetchSportsVideos(limit = 24) {
 export async function fetchProducts(options: { search?: string; category?: string; limit?: number } = {}) {
   const supabase = requireSupabase();
   let query = supabase
-    .from('market_products')
-    .select('*, seller:market_sellers(*)')
-    .eq('is_published', true)
+    .from('marketplace_products')
+    .select('*, seller:marketplace_sellers(*)')
+    .in('status', ['active', 'out_of_stock'])
     .limit(options.limit ?? 24);
 
   if (options.category && options.category !== 'all') {
@@ -526,8 +617,8 @@ export async function fetchProducts(options: { search?: string; category?: strin
 export async function fetchProduct(id: string) {
   const supabase = requireSupabase();
   const { data, error } = await supabase
-    .from('market_products')
-    .select('*, seller:market_sellers(*)')
+    .from('marketplace_products')
+    .select('*, seller:marketplace_sellers(*)')
     .eq('id', id)
     .maybeSingle();
   if (error) throw error;
@@ -537,9 +628,15 @@ export async function fetchProduct(id: string) {
 
 export async function fetchNotifications(limit = 30) {
   const supabase = requireSupabase();
+  // Platform notifications are per-user (RLS: own rows only). Guests have none.
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return [];
   const { data, error } = await supabase
     .from('notifications')
     .select('*')
+    .eq('user_id', user.id)
     .order('created_at', { ascending: false })
     .limit(limit);
   if (error) throw error;
@@ -552,31 +649,41 @@ export async function fetchNotifications(limit = 30) {
 
 export async function fetchStudyLessons(subjectId: string, limit = 20) {
   const supabase = requireSupabase();
+  // Platform lessons are flat rows: curriculum + subject are text fields.
+  // Resolve the mobile subject slug to its curriculum/subject-name pair.
+  const subject = getSubject(subjectId);
+  if (!subject) return [];
   const { data, error } = await supabase
-    .from('study_lessons')
-    .select('*, resources:study_resources(*)')
-    .eq('subject_id', subjectId)
-    .eq('is_published', true)
+    .from('educational_lessons')
+    .select('*')
+    .eq('curriculum', subject.curriculumId)
+    .eq('subject', subject.name)
+    .eq('status', 'published')
+    .order('position', { ascending: true })
     .order('published_at', { ascending: false, nullsFirst: false })
     .limit(limit);
   if (error) throw error;
   return (data ?? [])
     .map(asRow)
     .filter((entry): entry is Row => Boolean(entry))
-    .map(mapStudyLesson)
+    .map((row) => mapStudyLesson({ ...row, _subjectId: subjectId }))
     .filter((entry): entry is StudyLesson => Boolean(entry));
 }
 
 export async function fetchStudyLesson(id: string) {
   const supabase = requireSupabase();
   const { data, error } = await supabase
-    .from('study_lessons')
-    .select('*, resources:study_resources(*)')
+    .from('educational_lessons')
+    .select('*')
     .eq('id', id)
     .maybeSingle();
   if (error) throw error;
   const row = asRow(data);
-  return row ? mapStudyLesson(row) : null;
+  if (!row) return null;
+  const match = getSubjectsFor(str(row, 'curriculum') as 'zimsec' | 'cambridge' | undefined).find(
+    (entry) => entry.name === str(row, 'subject'),
+  );
+  return mapStudyLesson({ ...row, _subjectId: match?.id ?? str(row, 'subject') ?? 'unknown' });
 }
 
 export function toPlaybackSource(options: {

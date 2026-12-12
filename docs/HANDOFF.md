@@ -22,12 +22,14 @@ A complete Expo SDK 58 / RN 0.88 / TypeScript app in `apps/mobile`:
 
 ## Blockers (need owner/devops action)
 
-1. **Supabase project unreachable.** `vqsulwwcrirxbymdhdul.supabase.co` did not
-   resolve during development (DNS/HTTP 000). Restore/activate the project,
-   then set `EXPO_PUBLIC_SUPABASE_URL` +
-   `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (publishable key only) and apply
-   `docs/supabase-catalogue-schema.sql` after joint review with the launch-site
-   team. The existing `waitlist` table/RLS must be preserved.
+1. **Supabase project is ONLINE but schema not applied (updated 2026-12-12).**
+   `vqsulwwcrirxbymdhdul.supabase.co` resolves and Auth/REST respond; however all
+   tables (`waitlist_signups`, `profiles`, `content`, …) return PostgREST 404 —
+   the migrations in the website repo were authored but never applied remotely.
+   Next: dashboard check + backup, apply `202611190001` then `202612100001`
+   (review: `docs/DATABASE_SCHEMA_REVIEW.md`), set `EXPO_PUBLIC_SUPABASE_URL` +
+   publishable key in EAS env. Do NOT apply `docs/supabase-catalogue-schema.sql`
+   (superseded mobile proposal). See `docs/SUPABASE_INTEGRATION_PLAN.md`.
 2. **Local Android toolchain exists — use it.** Correction to earlier notes:
    this machine has a full Android SDK (`%LOCALAPPDATA%\Android\Sdk`: adb,
    platforms 34–37, build-tools 35/36) and Android Studio's bundled JDK
@@ -58,3 +60,29 @@ A complete Expo SDK 58 / RN 0.88 / TypeScript app in `apps/mobile`:
    then `eas build -p android --profile preview` for wider testers.
 4. Add a CI job: `tsc --noEmit`, `vitest run`, `expo export` smoke build.
 5. Legal review before treating draft terms/privacy as final.
+
+## Addendum — Phase: Supabase restoration & release pipeline prep (2026-12-12)
+
+Labels: **Inspected** repo/EAS/Supabase reachability · **Implemented** mobile data-layer
+remap to platform_core + auth metadata/preferences sync + GitHub Actions workflow
+(local file) + `eas.json` remote versioning · **Built/Tested** EAS preview build
+`95710593…` installed + launched on itel (Android 13) · **Applied remotely: nothing** ·
+**Published: nothing** · **Pending approval:** migration application, repo remote/push,
+EXPO_TOKEN secret, release publication, website download integration.
+
+- Repository structure: two sibling repos (website `zimflix-site` →
+  `kayslameck5/zimflix`; mobile nested own repo, no remote). Recommendation: separate
+  `zimflix-mobile` repo. See `docs/REPOSITORY_ARCHITECTURE.md`.
+- Supabase: host healthy, Auth OK, **tables absent remotely** (migrations unapplied).
+  Waitlist table is `waitlist_signups` (insert-only RLS) — preserve verbatim.
+- Schema: website `platform_core.sql` is authoritative; mobile proposal superseded.
+  Open decisions: catalogue GRANT completeness, `tracks.album_id` FK, lesson-progress
+  sync, storage buckets, public-profile exposure. See `docs/DATABASE_SCHEMA_REVIEW.md`.
+- EAS/signing: preview build verified (v0.1.0/1, internal distribution, EAS-managed
+  credentials). Workflow prepared at `.github/workflows/android-release.yml`;
+  private-repo asset access needs a decision (public repo vs server-side proxy vs mirror).
+  See `docs/ANDROID_RELEASE_PIPELINE.md`.
+- Smallest next actions (yours): confirm dashboard project status → approve migration
+  application in staging → decide GitHub remote + repo visibility → set EXPO_TOKEN.
+  Mine after that: apply/stage migrations, set EAS env, rebuild, retest on device,
+  then website download integration in the web repo.

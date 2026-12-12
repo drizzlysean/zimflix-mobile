@@ -7,6 +7,7 @@ import type { Session, User } from '@supabase/supabase-js';
 import { normaliseError } from '@/lib/format';
 import { queryClient } from '@/lib/query-client';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { useAppStore } from '@/store/app-store';
 
 export type AuthStatus =
   | 'loading'
@@ -108,6 +109,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (event === 'SIGNED_OUT') {
         queryClient.clear();
       }
+      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && nextSession?.user && supabase) {
+        // Best-effort shared-profile sync (platform_core): ensure a preferences
+        // row exists with the on-device language. Never overwrites web choices
+        // (ignoreDuplicates) and never blocks auth on failure.
+        const client = supabase;
+        void client
+          .from('user_preferences')
+          .upsert(
+            { user_id: nextSession.user.id, language: useAppStore.getState().language },
+            { onConflict: 'user_id', ignoreDuplicates: true },
+          )
+          .then(() => undefined, () => undefined);
+      }
       if (event === 'PASSWORD_RECOVERY') {
         router.push('/(auth)/reset-password');
       }
@@ -167,7 +181,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         email: email.trim(),
         password,
         options: {
-          data: { display_name: displayName.trim() },
+          // Keys read by platform_core handle_new_user trigger: full_name + language.
+          data: {
+            display_name: displayName.trim(),
+            full_name: displayName.trim(),
+            language: useAppStore.getState().language,
+          },
           emailRedirectTo: redirectUrl('verify-email'),
         },
       });
@@ -228,10 +247,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const updateDisplayName = useCallback(async (displayName: string): Promise<AuthResult> => {
     if (!supabase) return { error: 'Sign in with a configured backend to sync your profile.' };
 
+    const trimmed = displayName.trim();
     const { error: authError } = await supabase.auth.updateUser({
-      data: { display_name: displayName.trim() },
+      data: { display_name: trimmed, full_name: trimmed },
     });
-    return { error: authError ? friendlyAuthError(authError) : null };
+    if (authError) return { error: friendlyAuthError(authError) };
+    // Best-effort shared profile sync (own-row update; role column is not granted).
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (user) {
+      await supabase
+        .from('profiles')
+        .update({ full_name: trimmed })
+        .eq('id', user.id)
+        .then(() => undefined, () => undefined);
+    }
+    return { error: null };
   }, []);
 
   const updatePassword = useCallback(async (password: string): Promise<AuthResult> => {
