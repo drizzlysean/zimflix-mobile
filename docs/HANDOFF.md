@@ -86,3 +86,29 @@ EXPO_TOKEN secret, release publication, website download integration.
   application in staging → decide GitHub remote + repo visibility → set EXPO_TOKEN.
   Mine after that: apply/stage migrations, set EAS env, rebuild, retest on device,
   then website download integration in the web repo.
+
+## Addendum 2 — Applied & verified (2026-12-12, later)
+
+- **Migrations applied remotely** via dashboard SQL Editor (exact file bytes verified by
+  SHA-256 `5C48D131…93F`): `waitlist_signups` pre-existed (0 rows, preserved);
+  `platform_core` applied successfully (“Success. No rows returned”).
+- **Data API exposure fixed:** only `albums` was exposed initially; enabled all 25
+  public tables (25/25) and saved. PostgREST schema reload forced via `notify pgrst`.
+  One targeted fix applied: `GRANT SELECT ON public.profiles TO anon` (42501 observed).
+- **REST verified:** all 25 tables return HTTP 200 with the publishable key (empty
+  arrays — no fabricated rows). Auth settings endpoint OK. Project status: Healthy.
+- **Mobile code:** data layer remapped to platform_core + auth metadata/preferences
+  sync; typecheck/lint clean, tests 13/13. Commit `c686279`.
+- **GitHub:** mobile pushed to **drizzlysean/zimflix-mobile** (public, `main`).
+  Release workflow triggered on that push and failed immediately — expected until
+  repo secret `EXPO_TOKEN` is set (no credentials committed).
+- **EAS env set** (preview + production): `EXPO_PUBLIC_SUPABASE_URL`,
+  `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (plaintext visibility — publishable by design).
+- **Build 2** `05fb1723-ed4f-4d93-99f2-0f2f31c81bc9` (preview, remote versioning
+  initialized at versionCode 1) FINISHED; APK downloaded locally
+  (`C:\zf-mobile\zimflix-preview2.apk`). On-device install/connected verification
+  **deferred by user decision** (wireless adb skipped this session); phone still runs
+  build 1. Install build 2 any time via `scripts/device-qa.ps1` or `adb push` + `pm install`.
+- **Pending:** EXPO_TOKEN secret → first workflow release; content publishing
+  (rights-cleared) → storage buckets; website download integration (web repo);
+  production AAB + Play Console.
