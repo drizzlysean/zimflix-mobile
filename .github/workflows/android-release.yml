@@ -1,17 +1,25 @@
-name: Android Release (EAS APK)
+name: Android Release (EAS signed APK)
 
-# Builds the preview APK with the linked EAS project (@mrseannyakutira/zimflix),
-# then publishes a GitHub Release with:
-#   - zimflix-android.apk  (predictable filename)
-#   - metadata.json        (version, versionCode, SHA-256, commit, dates, URLs)
+# Builds the production-apk EAS profile with the linked EAS project
+# (@mrseannyakutira/zimflix), verifies the downloaded APK, then publishes a
+# GitHub Release with:
+#   - zimflix-android.apk              (predictable filename)
+#   - zimflix-android-release.json     (version, versionCode, SHA-256, dates, URLs)
 #
 # SAFETY: this workflow only runs in THIS repository. It never runs the
 # website build, never commits signing credentials, and creates a release
-# only for the tagged android-v<version> build it just produced.
-# Requires the EXPO_TOKEN repository secret (Expo access token).
+# only for the verified APK it just produced.
+#
+# Requires:
+#   - EXPO_TOKEN repository secret (Expo access token)
+#   - ANDROID_RELEASE_ENABLED repository variable set to "true"
+# The job is skipped until ANDROID_RELEASE_ENABLED is true, so a push cannot
+# produce a failed release run before credentials exist.
+#
 # versionCode monotonicity: EAS remote app version source (eas.json
-# cli.appVersionSource=remote) increments build numbers server-side;
-# the workflow reads the assigned build number back from build:view.
+# cli.appVersionSource=remote) increments build numbers server-side; the
+# workflow reads the assigned build number back from build:view and verifies
+# the APK metadata matches it.
 
 on:
   push:
@@ -45,6 +53,7 @@ concurrency:
 
 jobs:
   build-and-release:
+    if: ${{ vars.ANDROID_RELEASE_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -78,8 +87,8 @@ jobs:
             VERSION_NAME=$(node -pe "require('./app.json').expo.version")
           fi
           PREV_CODE=0
-          if gh release download --pattern metadata.json --dir /tmp/prev-meta >/dev/null 2>&1; then
-            PREV_CODE=$(node -pe "try{require('/tmp/prev-meta/metadata.json').versionCode||0}catch(e){0}")
+          if gh release download --pattern zimflix-android-release.json --dir /tmp/prev-meta >/dev/null 2>&1; then
+            PREV_CODE=$(node -pe "try{require('/tmp/prev-meta/zimflix-android-release.json').versionCode||0}catch(e){0}")
           fi
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "previous_version_code=$PREV_CODE" >> "$GITHUB_OUTPUT"
@@ -97,7 +106,7 @@ jobs:
         id: submit
         run: |
           set -euo pipefail
-          npx eas-cli build --platform android --profile preview --non-interactive --json > /tmp/submit.json
+          npx eas-cli build --platform android --profile production-apk --non-interactive --json > /tmp/submit.json
           BUILD_ID=$(node -pe "const j=JSON.parse(require('fs').readFileSync('/tmp/submit.json','utf8')); (Array.isArray(j)?j[0]:j).id")
           test -n "$BUILD_ID"
           echo "build_id=$BUILD_ID" >> "$GITHUB_OUTPUT"
@@ -145,6 +154,47 @@ jobs:
           curl -L --fail --retry 6 --retry-all-errors -o zimflix-android.apk "${{ steps.artifact.outputs.artifact_url }}"
           test -s zimflix-android.apk
 
+      - name: Setup Java for Android tools
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android verification tools
+        uses: android-actions/setup-android@v3
+
+      - name: Verify APK signature and identity
+        id: verify
+        env:
+          EXPECTED_PACKAGE: com.zimflix.app
+          EXPECTED_VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.artifact.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          test -s zimflix-android.apk
+          BUILD_TOOLS_VERSION="35.0.0"
+          if [ ! -x "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/aapt" ]; then
+            yes | sdkmanager --licenses >/dev/null 2>&1 || true
+            sdkmanager --install "build-tools;$BUILD_TOOLS_VERSION" >/dev/null 2>&1
+          fi
+          TOOLS="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          AAPT="$TOOLS/aapt"
+          APKSIGNER="$TOOLS/apksigner"
+          test -x "$AAPT" || { echo "::error::aapt missing"; exit 1; }
+          test -x "$APKSIGNER" || { echo "::error::apksigner missing"; exit 1; }
+          BADGING=$("$AAPT" dump badging zimflix-android.apk)
+          PACKAGE=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          VNAME=$(printf '%s\n' "$BADGING" | sed -n "s/^package: .*versionName='\([^']*\)'.*/\1/p")
+          VCODE=$(printf '%s\n' "$BADGING" | sed -n "s/^package: .*versionCode='\([^']*\)'.*/\1/p")
+          echo "APK package=$PACKAGE versionName=$VNAME versionCode=$VCODE"
+          test "$PACKAGE" = "$EXPECTED_PACKAGE" || { echo "::error::package mismatch"; exit 1; }
+          test "$VNAME" = "$EXPECTED_VERSION_NAME" || { echo "::error::versionName mismatch"; exit 1; }
+          test "$VCODE" = "$EXPECTED_VERSION_CODE" || { echo "::error::versionCode mismatch"; exit 1; }
+          "$APKSIGNER" verify --verbose --print-certs zimflix-android.apk | tee /tmp/apksigner.txt
+          CERT_SHA256=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' /tmp/apksigner.txt)
+          test -n "$CERT_SHA256" || { echo "::error::missing signer certificate"; exit 1; }
+          echo "cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
+
       - name: Compute checksum and release metadata
         id: meta
         env:
@@ -159,15 +209,20 @@ jobs:
           NOTES_URL="${REPO_URL}/releases/tag/${TAG}"
           SHA256=$(sha256sum zimflix-android.apk | awk '{print $1}')
           BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          node -e "const fs=require('fs');const m={version:process.env.VERSION_NAME,versionCode:Number(process.env.VERSION_CODE),buildDate:process.env.BUILD_DATE,commitSha:process.env.COMMIT_SHA,easBuildId:process.env.BUILD_ID,apkDownloadUrl:process.env.APK_URL,releaseNotesUrl:process.env.NOTES_URL,sha256:process.env.SHA256,minSupportedVersion:process.env.MIN_SUPPORTED};fs.writeFileSync('metadata.json',JSON.stringify(m,null,2)+'\n')"
+          RELEASE_DATE=$(date -u +%Y-%m-%d)
+          APK_SIZE=$(stat -c%s zimflix-android.apk)
+          node -e "const fs=require('fs');const m={version:process.env.VERSION_NAME,versionCode:Number(process.env.VERSION_CODE),platform:'android',releaseDate:process.env.RELEASE_DATE,buildDate:process.env.BUILD_DATE,downloadUrl:process.env.APK_URL,apkDownloadUrl:process.env.APK_URL,releaseNotesUrl:process.env.NOTES_URL,sha256:process.env.SHA256,minimumSupportedVersion:process.env.MIN_SUPPORTED,minSupportedVersion:process.env.MIN_SUPPORTED,commitSha:process.env.COMMIT_SHA,easBuildId:process.env.BUILD_ID,apkSizeBytes:Number(process.env.APK_SIZE),signatureVerified:true,signerCertificateSha256:process.env.CERT_SHA256};fs.writeFileSync('zimflix-android-release.json',JSON.stringify(m,null,2)+'\n')"
           {
             echo "## Zimflix Android ${VERSION_NAME} (${VERSION_CODE})"
             echo ""
             echo "- APK: \`zimflix-android.apk\`"
             echo "- SHA-256: \`${SHA256}\`"
+            echo "- Size: ${APK_SIZE} bytes"
             echo "- Commit: ${GITHUB_SHA}"
             echo "- EAS build: ${{ steps.submit.outputs.build_id }}"
             echo "- Built: ${BUILD_DATE}"
+            echo "- APK signature: verified"
+            echo "- Signer certificate SHA-256: \`${CERT_SHA256}\`"
           } > release-notes.md
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
@@ -177,6 +232,7 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
           BUILD_ID: ${{ steps.submit.outputs.build_id }}
           MIN_SUPPORTED: ${{ steps.version.outputs.min_supported_version }}
+          CERT_SHA256: ${{ steps.verify.outputs.cert_sha256 }}
 
       - name: Publish GitHub Release
         env:
@@ -186,9 +242,9 @@ jobs:
           TAG="${{ steps.meta.outputs.tag }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists; uploading assets instead."
-            gh release upload "$TAG" zimflix-android.apk metadata.json --clobber
+            gh release upload "$TAG" zimflix-android.apk zimflix-android-release.json --clobber
           else
-            gh release create "$TAG" zimflix-android.apk metadata.json \
+            gh release create "$TAG" zimflix-android.apk zimflix-android-release.json \
               --title "Zimflix Android ${{ steps.version.outputs.version_name }} (${{ steps.artifact.outputs.version_code }})" \
               --notes-file release-notes.md \
               --target "${GITHUB_SHA}"

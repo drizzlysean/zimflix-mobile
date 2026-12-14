@@ -1,63 +1,99 @@
-# Android release pipeline (Phase 6) + website download integration plan (Phase 7)
+# Android release pipeline
 
-## EAS today (Inspected + Built + Tested)
-- Project: `@mrseannyakutira/zimflix` (`224dda87-a144-4c12-9060-daaa7f722cff`), owner `mrseannyakutira`.
-- Profiles (`eas.json`): `development` (dev-client APK) · `preview` (internal APK) ·
-  `production` (AAB). `cli.appVersionSource` set to **`remote`** this phase (EAS assigns
-  monotonically increasing versionCode server-side; `app.json` seed versionCode = 1).
-- **Verified build:** `95710593-64a2-4082-a474-42c77ed0436f`, preview, SDK 58.0.0,
-  distribution INTERNAL, git `65a3c8e…`, created 2026-12-12T01:58Z, finished 02:21Z.
-  APK (107,692,416 B, sha download via EAS artifact URL) installed on itel S666LN
-  (Android 13, arm64-v8a) via wireless adb and launched successfully.
-  aapt: `com.zimflix.app` vName 0.1.0 vCode 1, minSdk 24, targetSdk 36, compileSdk 37.
-- **Signing:** EAS-managed credentials (auto-generated for preview; stored in Expo
-  cloud, never in repo). Production signing identity = same EAS-managed credential set —
-  confirm in dashboard before first production build; never commit keystores/passwords.
+**Date:** 14 December 2026
 
-## GitHub Actions workflow (Implemented locally, NOT published)
-`.github/workflows/android-release.yml` (mobile repo root — no remote exists yet, so it
-has never run):
-- Triggers: push to `main` touching mobile files only (`app.json`, `eas.json`,
-  `package*.json`, `src/**`, `assets/**`, workflow) + manual `workflow_dispatch`
-  (optional version name + min-supported inputs). Website-only changes cannot trigger it.
-- Steps: checkout → Node 22 + `npm ci` → expo-github-action (EXPO_TOKEN secret) →
-  submit `preview` build `--non-interactive` → poll `build:view --json` until FINISHED →
-  verify versionCode > previous release's (from its `metadata.json` asset) →
-  download APK → rename **`zimflix-android.apk`** → SHA-256 → write `metadata.json` →
-  `gh release create` (or upload-clobber if tag exists) with notes (commit, build ID, checksum).
-- Metadata fields: `version`, `versionCode`, `buildDate` (UTC ISO), `commitSha`,
-  `easBuildId`, `apkDownloadUrl`, `releaseNotesUrl`, `sha256`, `minSupportedVersion`.
-  Tag format: `android-v<versionName>-<versionCode>`; URLs are constructed predictably
-  from repo + tag, so consumers never scrape HTML.
-- **Approval gate:** workflow file is committed locally only. No remote, no secrets, no
-  release has been published. First run requires: repo remote exists + `EXPO_TOKEN`
-  secret set by repo admin + explicit go-ahead.
+**Status:** Workflow implemented in the repository; **not yet executed remotely**. No APK has been published to GitHub Releases.
 
-## Private-repo asset problem (decision needed)
-If the mobile repo is **private**, anonymous users cannot download Release assets and
-the website must not embed a GitHub token client-side. Options, in preference order:
-1. **Public mobile repo** (simplest; code is open-source Expo app — needs your approval
-   to set visibility).
-2. **Server-side proxy:** Next.js route handler holding `GITHUB_TOKEN` in server env only,
-   streaming the asset. Works with private repo; token never reaches browser.
-3. **Public artifact mirror:** copy each release APK to a public Supabase Storage bucket
-   (or keep using the long-lived EAS artifact URL). Simple, but a second source of truth.
-Recommendation: **(2)** if repo stays private; **(1)** if the project is open anyway.
+## EAS setup
 
-## Website integration plan (Phase 7 — plan only, website untouched this phase)
-Inspected: website has **no** download CTA/route/`/api/app-version` yet (grep clean);
-nav lives in `lib/site.ts` + components; Vercel-hosted (`middleware.ts`, `.vercel/`).
-Proposed (coordinate after repo decision, in website repo):
-- `app/download/page.tsx` — QR code (generated server-side, e.g. `qrcode` package or API)
-  pointing to the stable `/download/android` URL + install instructions; iOS message:
-  “Zimflix for iOS is coming soon” (never serve APK to iOS UA).
-- `app/download/android/route.ts` — UA-aware: Android → 302 to latest `zimflix-android.apk`
-  (resolved server-side from GitHub latest release / mirror; `Cache-Control` short +
-  `stale-while-revalidate`); iOS → redirect `/download?platform=ios`; desktop → `/download`.
-- `app/api/app-version/route.ts` — returns `metadata.json` fields (version, versionCode,
-  sha256, minSupportedVersion, downloadUrl) with CDN cache headers; graceful 503 JSON
-  when no release exists yet. Server-side only; no tokens client-side.
-- Homepage/nav CTA “TRY OUR APP” → `/download` (hide/replace with “Coming soon” until
-  first release exists).
-- unavailable/private handling: if release fetch fails, `/download` shows install
-  instructions + “latest build link” (EAS artifact URL) fallback copy — never a broken APK link.
+- Expo account/owner: `mrseannyakutira`
+- EAS project: `@mrseannyakutira/zimflix` (`224dda87-a144-4c12-9060-daaa7f722cff`)
+- Android package: `com.zimflix.app`
+- `app.json` seed version `0.1.0`, seed versionCode `1`
+- `eas.json` uses `cli.appVersionSource: "remote"`, so EAS assigns monotonically increasing versionCodes server-side.
+- Profiles:
+  - `development` — development client APK
+  - `preview` — internal APK
+  - `production` — Play Store AAB
+  - `production-apk` — internal signed APK used by the GitHub release workflow
+- Signing: EAS-managed credentials. Existing credentials are reused because every profile uses the same Android package; no keystore or password is stored in this repository. The EAS signing identity could not be inspected locally without Expo credentials.
+
+**Known EAS build:** `05fb1723-ed4f-4d93-99f2-0f2f31c81bc9` (preview, build 2, versionCode 1) FINISHED; its APK was downloaded but on-device verification of build 2 was deferred. An earlier preview build was installed and launched on an itel S666LN (Android 13).
+
+## GitHub Actions workflow
+
+`.github/workflows/android-release.yml`
+
+**Triggers**
+
+- Push to `main` when `app.json`, `eas.json`, `package.json`, `package-lock.json`, `src/**`, `assets/**`, or the workflow itself changes.
+- Manual `workflow_dispatch` with optional `version_name` and `min_supported_version`.
+
+**Guard**
+
+The job only runs when the repository variable `ANDROID_RELEASE_ENABLED` is `true`. Until then, runs are skipped rather than failing for missing credentials.
+
+**Required configuration**
+
+- Repository secret `EXPO_TOKEN` (Expo access token).
+- Repository variable `ANDROID_RELEASE_ENABLED=true`.
+
+**Steps**
+
+1. Checkout, Node 22, `npm ci`.
+2. Set up EAS CLI with `EXPO_TOKEN`.
+3. Resolve the version name and the previous release’s versionCode from the latest `zimflix-android-release.json` asset.
+4. Submit an EAS `production-apk` build non-interactively.
+5. Poll `eas build:view` until FINISHED; fail on ERRORED/CANCELED.
+6. Enforce `versionCode > previous versionCode`.
+7. Download the APK and rename it `zimflix-android.apk`.
+8. Verify with Android build tools: package `com.zimflix.app`, versionName and versionCode match the EAS build, and `apksigner` confirms a valid signature. The signer certificate SHA-256 is recorded.
+9. Compute SHA-256 and APK size, then write `zimflix-android-release.json`.
+10. Publish a GitHub Release only after verification:
+    - `zimflix-android.apk`
+    - `zimflix-android-release.json`
+
+**Tag:** `android-v<versionName>-<versionCode>`
+
+**Manifest contract** (consumed by the website):
+
+```json
+{
+  "version": "0.1.0",
+  "versionCode": 1,
+  "platform": "android",
+  "releaseDate": "2026-12-14",
+  "downloadUrl": "https://github.com/.../releases/download/<tag>/zimflix-android.apk",
+  "releaseNotesUrl": "https://github.com/.../releases/tag/<tag>",
+  "sha256": "<actual sha256>",
+  "minimumSupportedVersion": "0.1.0"
+}
+```
+
+The real manifest also carries `buildDate`, `commitSha`, `easBuildId`, `apkSizeBytes`, `signatureVerified` and `signerCertificateSha256`. Values above are illustrative; nothing is pre-filled.
+
+## Website integration
+
+The Zimflix website resolves releases from `drizzlysean/zimflix-mobile` by default (`GITHUB_RELEASES_REPO` can override):
+
+- `/download` — Android/iOS/desktop experience
+- `/download/android` — redirects to the latest APK or returns 503 when none exists
+- `/api/app-version` — returns `available:false` until a valid release exists
+
+Responses are cached for 300 seconds.
+
+## To produce the first release
+
+1. Add `EXPO_TOKEN` as a repository secret (never commit it).
+2. Set the repository variable `ANDROID_RELEASE_ENABLED=true`.
+3. Run the workflow manually or push a qualifying change to `main`.
+4. Confirm the run passes APK verification.
+5. Install the release APK over the previous signed build and confirm Android accepts the update.
+6. Confirm the website endpoints switch from unavailable to the new version.
+
+## Not yet done
+
+- No remote workflow run.
+- No GitHub Release or APK asset.
+- Signing credentials not independently inspected; no update-over-install test for the new release.
+- QR download code is not implemented on the website; desktop offers a direct link and copy-link action.
