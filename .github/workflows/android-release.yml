@@ -16,10 +16,11 @@ name: Android Release (EAS signed APK)
 # The job is skipped until ANDROID_RELEASE_ENABLED is true, so a push cannot
 # produce a failed release run before credentials exist.
 #
-# versionCode monotonicity: EAS remote app version source (eas.json
-# cli.appVersionSource=remote) increments build numbers server-side; the
-# workflow reads the assigned build number back from build:view and verifies
-# the APK metadata matches it.
+# versionCode monotonicity: the workflow reads the previous release's
+# versionCode from its zimflix-android-release.json asset, releases
+# previous+1 (seeded from app.json on the first release), writes it into
+# app.json before submitting the build, and verifies the APK badging
+# matches. (EAS remote versioning repeatedly assigned 1, so it is not used.)
 
 on:
   push:
@@ -90,17 +91,20 @@ jobs:
           if gh release download --pattern zimflix-android-release.json --dir /tmp/prev-meta >/dev/null 2>&1; then
             PREV_CODE=$(node -pe "try{require('/tmp/prev-meta/zimflix-android-release.json').versionCode||0}catch(e){0}")
           fi
+          SEED_CODE=$(node -pe "require('./app.json').expo.android?.versionCode || 1")
+          if [ "$PREV_CODE" = "0" ]; then NEW_CODE="$SEED_CODE"; else NEW_CODE=$((PREV_CODE + 1)); fi
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "previous_version_code=$PREV_CODE" >> "$GITHUB_OUTPUT"
+          echo "version_code=$NEW_CODE" >> "$GITHUB_OUTPUT"
           echo "min_supported_version=$MIN_SUPPORTED" >> "$GITHUB_OUTPUT"
-          echo "Version name: $VERSION_NAME (previous versionCode: $PREV_CODE)"
+          echo "Version name: $VERSION_NAME (previous versionCode: $PREV_CODE, releasing versionCode: $NEW_CODE)"
 
-      - name: Apply requested version name
-        if: ${{ inputs.version_name != '' }}
+      - name: Apply release version to app.json
         run: |
-          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('app.json','utf8'));p.expo.version=process.env.REQUESTED_VERSION;fs.writeFileSync('app.json',JSON.stringify(p,null,2)+'\n')"
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('app.json','utf8'));if(process.env.REQUESTED_VERSION)p.expo.version=process.env.REQUESTED_VERSION;p.expo.android=p.expo.android||{};p.expo.android.versionCode=Number(process.env.RELEASE_VERSION_CODE);fs.writeFileSync('app.json',JSON.stringify(p,null,2)+'\n')"
         env:
           REQUESTED_VERSION: ${{ inputs.version_name }}
+          RELEASE_VERSION_CODE: ${{ steps.version.outputs.version_code }}
 
       - name: Submit EAS preview build
         id: submit
@@ -135,7 +139,7 @@ jobs:
           APP_BUILD_VERSION=$(node -pe "JSON.parse(require('fs').readFileSync('/tmp/view.json','utf8')).appBuildVersion || '0'")
           test -n "$ARTIFACT_URL"
           echo "artifact_url=$ARTIFACT_URL" >> "$GITHUB_OUTPUT"
-          echo "version_code=$APP_BUILD_VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=${{ steps.version.outputs.version_code }}" >> "$GITHUB_OUTPUT"
 
       - name: Enforce monotonic versionCode
         run: |
