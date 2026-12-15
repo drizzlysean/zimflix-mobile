@@ -222,6 +222,7 @@ jobs:
           BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           RELEASE_DATE=$(date -u +%Y-%m-%d)
           APK_SIZE=$(stat -c%s zimflix-android.apk)
+          export TAG APK_URL NOTES_URL SHA256 BUILD_DATE RELEASE_DATE APK_SIZE
           node -e "const fs=require('fs');const m={version:process.env.VERSION_NAME,versionCode:Number(process.env.VERSION_CODE),platform:'android',releaseDate:process.env.RELEASE_DATE,buildDate:process.env.BUILD_DATE,downloadUrl:process.env.APK_URL,apkDownloadUrl:process.env.APK_URL,releaseNotesUrl:process.env.NOTES_URL,sha256:process.env.SHA256,minimumSupportedVersion:process.env.MIN_SUPPORTED,minSupportedVersion:process.env.MIN_SUPPORTED,commitSha:process.env.COMMIT_SHA,easBuildId:process.env.BUILD_ID,apkSizeBytes:Number(process.env.APK_SIZE),signatureVerified:true,signerCertificateSha256:process.env.CERT_SHA256};fs.writeFileSync('zimflix-android-release.json',JSON.stringify(m,null,2)+'\n')"
           {
             echo "## Zimflix Android ${VERSION_NAME} (${VERSION_CODE})"
