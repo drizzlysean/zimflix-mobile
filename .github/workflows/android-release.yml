@@ -162,6 +162,11 @@ jobs:
 
       - name: Setup Android verification tools
         uses: android-actions/setup-android@v3
+        with:
+          # 'tools' was removed from the SDK repository and makes sdkmanager
+          # fail the whole step; build-tools;35.0.0 is installed by the
+          # verify step below when missing.
+          packages: 'platform-tools'
 
       - name: Verify APK signature and identity
         id: verify
