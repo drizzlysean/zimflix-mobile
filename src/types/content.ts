@@ -182,3 +182,13 @@ export type PlaybackSource = {
   subtitles: SubtitleTrack[];
   durationSeconds?: number;
 };
+
+/** YouTube source carried on catalogue rows (platform `content_assets` kind=youtube). */
+export type YoutubeSource = {
+  videoId: string;
+  /** Set by the player when YouTube reports embedding is disallowed/unavailable. */
+  embeddable?: boolean;
+};
+
+/** Rights/attribution surfaced honestly in the UI. */
+export type RightsStatus = 'cleared' | 'pending' | 'restricted' | 'unknown';

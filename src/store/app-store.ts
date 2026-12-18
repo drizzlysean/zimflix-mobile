@@ -6,12 +6,14 @@ import type {
   AccessibilityPreferences,
   CartItem,
   DownloadItem,
+  ExperienceMode,
   Language,
   LocalProfile,
   NotificationPreferences,
   PlaybackPreferences,
   PrivacyPreferences,
   SearchHistoryItem,
+  StudentProfile,
   StudyProgress,
   ThemeMode,
   WatchProgress,
@@ -52,6 +54,8 @@ type AppState = {
   onboardingComplete: boolean;
   language: Language;
   themeMode: ThemeMode;
+  experienceMode: ExperienceMode;
+  studentProfile: StudentProfile;
   localProfile: LocalProfile;
   playback: PlaybackPreferences;
   notifications: NotificationPreferences;
@@ -70,6 +74,9 @@ type AppState = {
   resetOnboarding: () => void;
   setLanguage: (language: Language) => void;
   setThemeMode: (mode: ThemeMode) => void;
+  setExperienceMode: (mode: ExperienceMode) => void;
+  updateStudentProfile: (patch: Partial<StudentProfile>) => void;
+  toggleStudentSubject: (subjectId: string) => void;
   setLocalProfile: (profile: Partial<LocalProfile>) => void;
   toggleInterest: (interestId: string) => void;
   updatePlayback: (patch: Partial<PlaybackPreferences>) => void;
@@ -105,6 +112,8 @@ export const useAppStore = create<AppState>()(
       onboardingComplete: false,
       language: 'en',
       themeMode: 'system',
+      experienceMode: 'entertainment',
+      studentProfile: { subjectIds: [], preferences: {} },
       localProfile: initialProfile,
       playback: DEFAULT_PLAYBACK,
       notifications: DEFAULT_NOTIFICATIONS,
@@ -137,6 +146,25 @@ export const useAppStore = create<AppState>()(
 
       setLanguage: (language) => set({ language }),
       setThemeMode: (themeMode) => set({ themeMode }),
+
+      setExperienceMode: (experienceMode) => set({ experienceMode }),
+
+      updateStudentProfile: (patch) =>
+        set((state) => ({
+          studentProfile: {
+            ...state.studentProfile,
+            ...patch,
+            preferences: { ...state.studentProfile.preferences, ...(patch.preferences ?? {}) },
+          },
+        })),
+
+      toggleStudentSubject: (subjectId) =>
+        set((state) => {
+          const subjectIds = state.studentProfile.subjectIds.includes(subjectId)
+            ? state.studentProfile.subjectIds.filter((id) => id !== subjectId)
+            : [...state.studentProfile.subjectIds, subjectId];
+          return { studentProfile: { ...state.studentProfile, subjectIds } };
+        }),
 
       setLocalProfile: (profile) =>
         set((state) => ({ localProfile: { ...state.localProfile, ...profile } })),
@@ -283,11 +311,21 @@ export const useAppStore = create<AppState>()(
     {
       name: 'zimflix.app.v1',
       storage: createJSONStorage(() => AsyncStorage),
-      version: 1,
+      version: 2,
+      migrate: (persisted) => {
+        const state = persisted as Partial<AppState>;
+        return {
+          ...state,
+          experienceMode: state.experienceMode ?? 'entertainment',
+          studentProfile: state.studentProfile ?? { subjectIds: [], preferences: {} },
+        } as AppState;
+      },
       partialize: (state) => ({
         onboardingComplete: state.onboardingComplete,
         language: state.language,
         themeMode: state.themeMode,
+        experienceMode: state.experienceMode,
+        studentProfile: state.studentProfile,
         localProfile: state.localProfile,
         playback: state.playback,
         notifications: state.notifications,

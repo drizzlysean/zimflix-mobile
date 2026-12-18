@@ -10,6 +10,18 @@ export type LocalProfile = {
   completedAt?: string;
 };
 
+/** Entertainment vs Study experience (one account, switchable; see Phase 3). */
+export type ExperienceMode = 'entertainment' | 'study';
+
+export type StudentProfile = {
+  curriculumId?: 'zimsec' | 'cambridge';
+  qualificationId?: string;
+  subjectIds: string[];
+  schoolName?: string;
+  /** Free-form study preferences (e.g. daily_goal_minutes). Stored locally + synced best-effort. */
+  preferences: Record<string, string>;
+};
+
 export type PlaybackPreferences = {
   quality: PlaybackQuality;
   downloadQuality: 'standard' | 'high';
