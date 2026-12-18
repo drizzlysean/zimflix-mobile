@@ -22,6 +22,9 @@ export default function ProfileScreen() {
   const watchlist = useAppStore((s) => s.watchlist);
   const downloads = useAppStore((s) => s.downloads);
   const studyProgress = useAppStore((s) => s.studyProgress);
+  const experienceMode = useAppStore((s) => s.experienceMode);
+  const setExperienceMode = useAppStore((s) => s.setExperienceMode);
+  const studentProfile = useAppStore((s) => s.studentProfile);
 
   const displayName =
     localProfile.displayName ||
@@ -99,6 +102,54 @@ export default function ProfileScreen() {
             body="This build has no Supabase project configured. Your watchlist, progress and preferences are saved on this device only."
           />
         ) : null}
+
+        <View>
+          <SectionHeader eyebrow="Experience" title="Entertainment & Study" />
+          <SurfaceCard style={styles.modeCard}>
+            <AppText variant="labelStrong">
+              {experienceMode === 'study' ? 'Study Mode is active' : 'Entertainment is active'}
+            </AppText>
+            <AppText variant="caption" color={theme.colors.textMuted}>
+              {experienceMode === 'study'
+                ? 'Your tabs show your student dashboard, subjects, lessons and pathways. Switch back any time — same account, nothing is duplicated.'
+                : 'Switch to Study Mode for your student dashboard, or stay here to browse films, music, podcasts and sport.'}
+            </AppText>
+            <View style={styles.modeActions}>
+              <Button
+                label="Entertainment"
+                size="sm"
+                variant={experienceMode === 'entertainment' ? 'primary' : 'secondary'}
+                icon="play-circle-outline"
+                onPress={() => {
+                  setExperienceMode('entertainment');
+                }}
+              />
+              <Button
+                label="Study"
+                size="sm"
+                variant={experienceMode === 'study' ? 'primary' : 'secondary'}
+                icon="school-outline"
+                onPress={() => {
+                  setExperienceMode('study');
+                  router.replace('/(app)/(tabs)/study');
+                }}
+              />
+            </View>
+            {experienceMode === 'study' ? (
+              <AppText variant="caption" color={theme.colors.textMuted}>
+                {[
+                  studentProfile.curriculumId === 'cambridge' ? 'Cambridge' : 'ZIMSEC',
+                  studentProfile.subjectIds.length
+                    ? `${studentProfile.subjectIds.length} chosen subject${studentProfile.subjectIds.length === 1 ? '' : 's'}`
+                    : 'Choose subjects in Study',
+                  studentProfile.schoolName,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </AppText>
+            ) : null}
+          </SurfaceCard>
+        </View>
 
         <View>
           <SectionHeader eyebrow="Your space" title={t('profile.menu')} />
@@ -200,5 +251,7 @@ const styles = StyleSheet.create({
   statsDivider: { height: StyleSheet.hairlineWidth, marginVertical: spacing.md },
   statsRow: { flexDirection: 'row', justifyContent: 'space-around' },
   menuCard: { paddingHorizontal: spacing.lg, borderRadius: radius.lg },
+  modeCard: { gap: spacing.sm },
+  modeActions: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap' },
   footer: { gap: spacing.sm, marginTop: spacing.xs },
 });

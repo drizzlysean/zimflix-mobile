@@ -40,7 +40,11 @@ export default function HomeScreen() {
     staleTime: 2 * 60_000,
   });
 
-  const displayName = localProfile.displayName || user?.user_metadata?.display_name || 'there';
+  const displayName =
+    localProfile.displayName ||
+    (typeof user?.user_metadata?.full_name === 'string' ? user.user_metadata.full_name : '') ||
+    (typeof user?.user_metadata?.display_name === 'string' ? user.user_metadata.display_name : '') ||
+    '';
   const continueWatching = Object.values(watchProgress).slice(0, 8);
   const healthProblem =
     health.data?.status === 'unreachable' ||
@@ -59,7 +63,9 @@ export default function HomeScreen() {
               {formatDate(new Date().toISOString())}
             </AppText>
             <AppText variant="h2" numberOfLines={1}>
-              {getGreeting(language)}, {String(displayName).split(' ')[0]}
+              {displayName.trim()
+                ? `${getGreeting(language)}, ${displayName.trim().split(' ')[0]}`
+                : getGreeting(language)}
             </AppText>
           </View>
           <View style={styles.topActions}>

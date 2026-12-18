@@ -25,8 +25,12 @@ export default function StudyScreen() {
   const theme = useTheme();
   const router = useRouter();
   const { t } = useTranslation();
-  const [curriculum, setCurriculum] = useState<CurriculumId>('zimsec');
-  const [qualification, setQualification] = useState<string>('zimsec-o-level');
+  const studentProfile = useAppStore((s) => s.studentProfile);
+  const setExperienceMode = useAppStore((s) => s.setExperienceMode);
+  const [curriculum, setCurriculum] = useState<CurriculumId>(studentProfile.curriculumId ?? 'zimsec');
+  const [qualification, setQualification] = useState<string>(
+    studentProfile.qualificationId ?? 'zimsec-o-level',
+  );
   const studyProgress = useAppStore((s) => s.studyProgress);
   const savedLessons = useAppStore((s) => s.savedLessons);
 
@@ -62,7 +66,7 @@ export default function StudyScreen() {
         <View style={styles.header}>
           <View style={styles.headerCopy}>
             <AppText variant="eyebrow" color={theme.colors.textMuted}>
-              ZIMSEC · Cambridge
+              STUDY MODE · ZIMSEC · Cambridge
             </AppText>
             <AppText variant="h1">{t('study.title')}</AppText>
             <AppText variant="body" color={theme.colors.textSecondary}>
@@ -76,6 +80,41 @@ export default function StudyScreen() {
             onPress={() => router.push('/(app)/notifications')}
           />
         </View>
+
+        <FadeIn>
+          <SurfaceCard style={styles.modeCard}>
+            <View style={styles.modeRow}>
+              <View style={styles.modeCopy}>
+                <AppText variant="labelStrong">You are in Study Mode</AppText>
+                <AppText variant="caption" color={theme.colors.textMuted}>
+                  {[
+                    studentProfile.curriculumId === 'cambridge' ? 'Cambridge' : 'ZIMSEC',
+                    studentProfile.subjectIds.length
+                      ? `${studentProfile.subjectIds.length} subject${studentProfile.subjectIds.length === 1 ? '' : 's'} chosen`
+                      : 'No subjects chosen yet',
+                    studentProfile.schoolName,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </AppText>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Switch to Entertainment"
+                onPress={() => {
+                  setExperienceMode('entertainment');
+                  router.replace('/(app)/(tabs)');
+                }}
+                style={({ pressed }) => [
+                  styles.modeButton,
+                  { borderColor: theme.colors.borderStrong, opacity: pressed ? 0.75 : 1 },
+                ]}
+              >
+                <AppText variant="labelStrong">Entertainment</AppText>
+              </Pressable>
+            </View>
+          </SurfaceCard>
+        </FadeIn>
 
         <FadeIn>
           <SurfaceCard style={styles.progressCard}>
@@ -263,6 +302,15 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   headerCopy: { flex: 1, gap: 4 },
   progressCard: { gap: spacing.md },
+  modeCard: { padding: spacing.md },
+  modeRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  modeCopy: { flex: 1, gap: 2 },
+  modeButton: {
+    borderWidth: 1,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+  },
   progressHead: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: spacing.md },
   progressMeta: { flexDirection: 'row', justifyContent: 'space-between', gap: spacing.md },
   curriculumRow: { flexDirection: 'row', gap: spacing.sm },

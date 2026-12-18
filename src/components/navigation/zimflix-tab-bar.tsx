@@ -6,6 +6,7 @@ import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useHaptics } from '@/hooks/use-haptics';
+import { useAppStore } from '@/store/app-store';
 import { useTheme } from '@/theme/theme-provider';
 import { brand } from '@/theme/tokens';
 import { AppText } from '@/components/ui/app-text';
@@ -40,11 +41,21 @@ const TAB_META: Record<string, { label: string; icon: IconName; activeIcon: Icon
   profile: { label: 'Profile', icon: 'person-outline', activeIcon: 'person' },
 };
 
+const STUDY_TAB_META: Record<string, { label: string; icon: IconName; activeIcon: IconName }> = {
+  index: { label: 'Study Home', icon: 'school-outline', activeIcon: 'school' },
+  discover: { label: 'Subjects', icon: 'library-outline', activeIcon: 'library' },
+  shorts: { label: 'Lessons', icon: 'play-circle-outline', activeIcon: 'play-circle' },
+  study: { label: 'Pathways', icon: 'compass-outline', activeIcon: 'compass' },
+  profile: { label: 'Student', icon: 'person-outline', activeIcon: 'person' },
+};
+
 export function ZimflixTabBar({ state, descriptors, navigation, navigateToTab }: BottomTabBarProps) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const haptics = useHaptics();
   const expoRouter = useRouter();
+  const experienceMode = useAppStore((s) => s.experienceMode);
+  const metas = experienceMode === 'study' ? STUDY_TAB_META : TAB_META;
 
   return (
     <View
@@ -68,7 +79,7 @@ export function ZimflixTabBar({ state, descriptors, navigation, navigateToTab }:
           style={StyleSheet.absoluteFill}
         />
         {state.routes.map((route, index) => {
-          const meta = TAB_META[route.name] ?? {
+          const meta = metas[route.name] ?? {
             label: descriptors[route.key]?.options.title ?? route.name,
             icon: 'ellipse-outline' as IconName,
             activeIcon: 'ellipse' as IconName,
